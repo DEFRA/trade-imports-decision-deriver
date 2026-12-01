@@ -500,6 +500,130 @@ public class TracesReservationDecisionRuleTests
         capturedRequest.Request.Items.Should().Contain(i => i.GoodsItemNumber == 2 && i.NetWeightQuantity == 20);
     }
 
+    [Fact]
+    public void Execute_WhenSameChedAndMrnRunForMultipleChecksAndDocumentsInOneRun_ReservesOnce()
+    {
+        // Mirrors CheckProcessor: one engine context per check x document, all sharing the run's DecisionContext.
+        // e.g. CHEDPP with H218 + H219 checks and the C085 document listed twice -> 4 engine runs.
+        StubNext(DecisionCode.C02);
+        StubResponse(HttpStatusCode.OK, new ChedDeclarationReservation { Reserved = [], Consumed = [] });
+        var first = CreateContext();
+        var contexts = new[]
+        {
+            first,
+            first with
+            {
+                CheckCode = new CheckCode { Value = "H219" },
+            },
+            first with
+            {
+                ImportDocument = new ImportDocument { DocumentCode = "C640" },
+            },
+            first with
+            {
+                CheckCode = new CheckCode { Value = "H219" },
+                ImportDocument = new ImportDocument { DocumentCode = "C640" },
+            },
+        };
+        var rule = CreateRule();
+
+        var results = contexts.Select(c => rule.Execute(c, _mockNext)).ToList();
+
+        results.Should().AllSatisfy(r => r.Code.Should().Be(DecisionCode.C03));
+        _quantityManagementClient
+            .Received(1)
+            .PutChedReservation(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<ChedReservationRequest>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task Execute_WhenReservationFailedEarlierInRun_ReusesFailureWithoutReserving()
+    {
+        StubNext(DecisionCode.C02);
+        await StubProblemResponse("""{"reason":"QuantitiesInsufficient"}""");
+        var first = CreateContext();
+        var second = first with { CheckCode = new CheckCode { Value = "H219" } };
+        var rule = CreateRule(RuleMode.Live);
+
+        var firstResult = rule.Execute(first, _mockNext);
+        var secondResult = rule.Execute(second, _mockNext);
+
+        var expected = new DecisionEngineResult(
+            DecisionCode.X00,
+            nameof(TracesReservationDecisionRule),
+            DecisionInternalFurtherDetail.E43,
+            DecisionResultMode.Active,
+            DecisionRuleLevel.Level4
+        );
+        firstResult.Should().Be(expected);
+        secondResult.Should().Be(expected);
+        _ = _quantityManagementClient
+            .Received(1)
+            .PutChedReservation(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<ChedReservationRequest>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public void Execute_WhenDifferentMrnInSameRun_ReservesForEach()
+    {
+        StubNext(DecisionCode.C02);
+        StubResponse(HttpStatusCode.OK, new ChedDeclarationReservation { Reserved = [], Consumed = [] });
+        var first = CreateContext();
+        var second = first with
+        {
+            ClearanceRequest = new CustomsDeclarationWrapper("mrn2", first.ClearanceRequest.CustomsDeclaration),
+        };
+        var rule = CreateRule();
+
+        rule.Execute(first, _mockNext);
+        rule.Execute(second, _mockNext);
+
+        _quantityManagementClient
+            .Received(1)
+            .PutChedReservation(
+                "CHEDP.GB.2025.1234567",
+                "mrn",
+                Arg.Any<ChedReservationRequest>(),
+                Arg.Any<CancellationToken>()
+            );
+        _quantityManagementClient
+            .Received(1)
+            .PutChedReservation(
+                "CHEDP.GB.2025.1234567",
+                "mrn2",
+                Arg.Any<ChedReservationRequest>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public void Execute_WhenSeparateDecisionRuns_ReservesInEachRun()
+    {
+        StubNext(DecisionCode.C02);
+        StubResponse(HttpStatusCode.OK, new ChedDeclarationReservation { Reserved = [], Consumed = [] });
+        var rule = CreateRule();
+
+        rule.Execute(CreateContext(), _mockNext);
+        rule.Execute(CreateContext(), _mockNext);
+
+        _quantityManagementClient
+            .Received(2)
+            .PutChedReservation(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<ChedReservationRequest>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
     private TracesReservationDecisionRule CreateRule(RuleMode level4Mode = RuleMode.DryRun)
     {
         return new TracesReservationDecisionRule(

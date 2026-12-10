@@ -248,7 +248,7 @@ public abstract class CommodityQuantityCheckRuleBase : DecisionRule
 
         if (difference < 0)
         {
-            logger.LogWarning(
+            logger.LogInformation(
                 "{MRN} would not match at Level 3 due to a discrepancy on the quantity values. The item with the discrepancy is {TaricCommodityCode} & {GoodsDescription}, the quantity on the MRN is {ItemQuantity}, the quantity on the CHED is {ChedQuantity}, the difference is {Difference}",
                 mrn,
                 commodity.TaricCommodityCode,
@@ -299,7 +299,7 @@ public abstract class CommodityQuantityCheckRuleBase : DecisionRule
 
         if (difference < 0)
         {
-            logger.LogWarning(
+            logger.LogInformation(
                 "{MRN} would not match at Level 3 due to a discrepancy on the weight values. The item with the discrepancy is {TaricCommodityCode} & {GoodsDescription}, the weight on the MRN is {ItemNetMass}, the weight on the CHED is {ChedWeight}, the difference is {Difference}, and tolerance is {Tolerance}",
                 mrn,
                 commodity.TaricCommodityCode,

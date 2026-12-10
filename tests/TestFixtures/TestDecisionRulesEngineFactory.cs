@@ -49,6 +49,7 @@ public class TestDecisionRulesEngineFactory : IDecisionRulesEngineFactory
             .AddSingleton<CommodityQuantityCheckDecisionRule>()
             .AddSingleton<UnknownChedTypeDecisionRule>()
             .AddSingleton<TracesTerminalStatusDecisionRule>()
+            .AddSingleton<TracesWrongChedTypeDecisionRule>()
             .AddSingleton<FisIuuCheckRule>()
             .AddSingleton<TracesCvedpDecisionRule>()
             .AddSingleton<TracesCedDecisionRule>()

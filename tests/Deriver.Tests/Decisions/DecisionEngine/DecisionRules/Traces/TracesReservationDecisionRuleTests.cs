@@ -81,6 +81,51 @@ public class TracesReservationDecisionRuleTests
             );
     }
 
+    [Theory]
+    [InlineData(DecisionCode.C07)]
+    [InlineData(DecisionCode.C08)]
+    public void Execute_WhenCheckCodeIsIuu_ReturnsNextResultWithoutReserving(DecisionCode iuuReleaseCode)
+    {
+        // The IUU check (H224) is a document check, not a quantity one, so it must never place a reservation
+        // even when it releases and level 3 succeeded - the H222 check for the same item does that
+        var nextResult = StubNext(iuuReleaseCode);
+        var context = CreateContext(checkCode: CheckCode.IuuCheckCode);
+
+        var result = CreateRule(RuleMode.Live).Execute(context, _mockNext);
+
+        result.Should().BeSameAs(nextResult);
+        result.Code.Should().Be(iuuReleaseCode);
+        result.PassiveResults.Should().BeNullOrEmpty();
+        _quantityManagementClient
+            .DidNotReceive()
+            .PutChedReservation(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<ChedReservationRequest>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public void Execute_WhenCheckCodeIsNotIuu_Reserves()
+    {
+        StubNext(DecisionCode.C02);
+        var context = CreateContext(checkCode: "H222");
+        StubResponse(HttpStatusCode.OK, new ChedDeclarationReservation { Reserved = [], Consumed = [] });
+
+        var result = CreateRule().Execute(context, _mockNext);
+
+        result.Code.Should().Be(DecisionCode.C03);
+        _quantityManagementClient
+            .Received(1)
+            .PutChedReservation(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<ChedReservationRequest>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
     [Fact]
     public void Execute_WhenReservationSucceeds_ReturnsC03()
     {
@@ -500,6 +545,130 @@ public class TracesReservationDecisionRuleTests
         capturedRequest.Request.Items.Should().Contain(i => i.GoodsItemNumber == 2 && i.NetWeightQuantity == 20);
     }
 
+    [Fact]
+    public void Execute_WhenSameChedAndMrnRunForMultipleChecksAndDocumentsInOneRun_ReservesOnce()
+    {
+        // Mirrors CheckProcessor: one engine context per check x document, all sharing the run's DecisionContext.
+        // e.g. CHEDPP with H218 + H219 checks and the C085 document listed twice -> 4 engine runs.
+        StubNext(DecisionCode.C02);
+        StubResponse(HttpStatusCode.OK, new ChedDeclarationReservation { Reserved = [], Consumed = [] });
+        var first = CreateContext();
+        var contexts = new[]
+        {
+            first,
+            first with
+            {
+                CheckCode = new CheckCode { Value = "H219" },
+            },
+            first with
+            {
+                ImportDocument = new ImportDocument { DocumentCode = "C640" },
+            },
+            first with
+            {
+                CheckCode = new CheckCode { Value = "H219" },
+                ImportDocument = new ImportDocument { DocumentCode = "C640" },
+            },
+        };
+        var rule = CreateRule();
+
+        var results = contexts.Select(c => rule.Execute(c, _mockNext)).ToList();
+
+        results.Should().AllSatisfy(r => r.Code.Should().Be(DecisionCode.C03));
+        _quantityManagementClient
+            .Received(1)
+            .PutChedReservation(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<ChedReservationRequest>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task Execute_WhenReservationFailedEarlierInRun_ReusesFailureWithoutReserving()
+    {
+        StubNext(DecisionCode.C02);
+        await StubProblemResponse("""{"reason":"QuantitiesInsufficient"}""");
+        var first = CreateContext();
+        var second = first with { CheckCode = new CheckCode { Value = "H219" } };
+        var rule = CreateRule(RuleMode.Live);
+
+        var firstResult = rule.Execute(first, _mockNext);
+        var secondResult = rule.Execute(second, _mockNext);
+
+        var expected = new DecisionEngineResult(
+            DecisionCode.X00,
+            nameof(TracesReservationDecisionRule),
+            DecisionInternalFurtherDetail.E43,
+            DecisionResultMode.Active,
+            DecisionRuleLevel.Level4
+        );
+        firstResult.Should().Be(expected);
+        secondResult.Should().Be(expected);
+        _ = _quantityManagementClient
+            .Received(1)
+            .PutChedReservation(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<ChedReservationRequest>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public void Execute_WhenDifferentMrnInSameRun_ReservesForEach()
+    {
+        StubNext(DecisionCode.C02);
+        StubResponse(HttpStatusCode.OK, new ChedDeclarationReservation { Reserved = [], Consumed = [] });
+        var first = CreateContext();
+        var second = first with
+        {
+            ClearanceRequest = new CustomsDeclarationWrapper("mrn2", first.ClearanceRequest.CustomsDeclaration),
+        };
+        var rule = CreateRule();
+
+        rule.Execute(first, _mockNext);
+        rule.Execute(second, _mockNext);
+
+        _quantityManagementClient
+            .Received(1)
+            .PutChedReservation(
+                "CHEDP.GB.2025.1234567",
+                "mrn",
+                Arg.Any<ChedReservationRequest>(),
+                Arg.Any<CancellationToken>()
+            );
+        _quantityManagementClient
+            .Received(1)
+            .PutChedReservation(
+                "CHEDP.GB.2025.1234567",
+                "mrn2",
+                Arg.Any<ChedReservationRequest>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public void Execute_WhenSeparateDecisionRuns_ReservesInEachRun()
+    {
+        StubNext(DecisionCode.C02);
+        StubResponse(HttpStatusCode.OK, new ChedDeclarationReservation { Reserved = [], Consumed = [] });
+        var rule = CreateRule();
+
+        rule.Execute(CreateContext(), _mockNext);
+        rule.Execute(CreateContext(), _mockNext);
+
+        _quantityManagementClient
+            .Received(2)
+            .PutChedReservation(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<ChedReservationRequest>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
     private TracesReservationDecisionRule CreateRule(RuleMode level4Mode = RuleMode.DryRun)
     {
         return new TracesReservationDecisionRule(
@@ -589,7 +758,8 @@ public class TracesReservationDecisionRuleTests
         bool includeConsignmentItem = true,
         bool? level3Succeeded = true,
         string? netWeightUnitCode = null,
-        string? netVolumeUnitCode = null
+        string? netVolumeUnitCode = null,
+        string checkCode = "H222"
     )
     {
         const string chedIdentifier = "CHEDP.GB.2025.1234567";
@@ -673,7 +843,7 @@ public class TracesReservationDecisionRuleTests
             null!,
             customsDeclaration,
             customsDeclaration.CustomsDeclaration.ClearanceRequest!.Commodities![0],
-            new CheckCode() { Value = "H222" },
+            new CheckCode() { Value = checkCode },
             document,
             ched
         )

@@ -8,6 +8,9 @@ public static class Constants
     {
         public const string Ipaffs = "IPAFFS";
         public const string Traces = "TRACES";
+
+        /// <summary>No notification or CHED matched, so the source is not known.</summary>
+        public const string Unknown = "UNKNOWN";
     }
 
     public static class IuuSource

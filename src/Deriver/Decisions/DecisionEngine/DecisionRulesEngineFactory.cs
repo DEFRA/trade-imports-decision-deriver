@@ -22,44 +22,47 @@ public sealed class DecisionRulesEngineFactory(IServiceProvider serviceProvider)
         ILogger<DecisionRulesEngine>
     >();
 
+    private const string Unknown = "Unknown";
+
     public DecisionRulesEngine Get(string source, string? notificationType)
     {
-        var key = $"{source}_{notificationType ?? "Unknown"}";
+        var key = $"{source}_{notificationType ?? Unknown}";
 
-        // Use a switch or mapping based on notificationType to resolve the correct set of rules.
-        return _cache.GetOrAdd(
-            key,
-            k =>
-            {
-                if (source == Constants.IuuSource.Fis)
-                {
-                    return CreateEngineForFis(notificationType ?? "Unknown");
-                }
+        return _cache.GetOrAdd(key, _ => CreateEngine(source, notificationType));
+    }
 
-                return notificationType switch
-                {
-                    ImportNotificationType.Cveda => source == Constants.ChedSource.Traces
-                        ? CreateEngineForTracesCveda(notificationType)
-                        : CreateEngineForCveda(notificationType),
-                    ImportNotificationType.Cvedp => source == Constants.ChedSource.Traces
-                        ? CreateEngineForTracesCvedp(notificationType)
-                        : CreateEngineForCvedp(notificationType),
-                    ImportNotificationType.Chedpp => source == Constants.ChedSource.Traces
-                        ? CreateEngineForTracesChedpp(notificationType)
-                        : CreateEngineForChedpp(notificationType),
-                    ImportNotificationType.Ced => source == Constants.ChedSource.Traces
-                        ? CreateEngineForTracesCed(notificationType)
-                        : CreateEngineForCed(notificationType),
-                    _ => new DecisionRulesEngine(
-                        "Unknown",
-                        "Unknown",
-                        new List<IDecisionRule> { AddRule<UnknownChedTypeDecisionRule>() },
-                        _logger,
-                        _options
-                    ),
-                };
-            }
-        );
+    // Use a switch or mapping based on notificationType to resolve the correct set of rules.
+    private DecisionRulesEngine CreateEngine(string source, string? notificationType)
+    {
+        if (source == Constants.IuuSource.Fis)
+        {
+            return CreateEngineForFis(notificationType ?? Unknown);
+        }
+
+        var isTraces = source == Constants.ChedSource.Traces;
+
+        return notificationType switch
+        {
+            ImportNotificationType.Cveda => isTraces
+                ? CreateEngineForTracesCveda(notificationType)
+                : CreateEngineForCveda(notificationType),
+            ImportNotificationType.Cvedp => isTraces
+                ? CreateEngineForTracesCvedp(notificationType)
+                : CreateEngineForCvedp(notificationType),
+            ImportNotificationType.Chedpp => isTraces
+                ? CreateEngineForTracesChedpp(notificationType)
+                : CreateEngineForChedpp(notificationType),
+            ImportNotificationType.Ced => isTraces
+                ? CreateEngineForTracesCed(notificationType)
+                : CreateEngineForCed(notificationType),
+            _ => new DecisionRulesEngine(
+                Unknown,
+                Unknown,
+                new List<IDecisionRule> { AddRule<UnknownChedTypeDecisionRule>() },
+                _logger,
+                _options
+            ),
+        };
     }
 
     private DecisionRulesEngine CreateEngineForFis(string chedType)

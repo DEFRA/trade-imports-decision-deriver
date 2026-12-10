@@ -86,7 +86,7 @@ public class CheckProcessor(
                     null
                 );
 
-                var result = RunEngine("UNKNOWN", checkCode, resolverContext);
+                var result = RunEngine(Constants.ChedSource.Unknown, checkCode, resolverContext);
                 output.Add(
                     new CheckDecisionResult(
                         null,
@@ -119,7 +119,7 @@ public class CheckProcessor(
                 null
             );
 
-            var result = RunEngine("UNKNOWN", checkCode, resolverContext);
+            var result = RunEngine(Constants.ChedSource.Unknown, checkCode, resolverContext);
             output.Add(
                 new CheckDecisionResult(
                     null,
@@ -169,7 +169,7 @@ public class CheckProcessor(
                     Notifications: FindDecisionImportPreNotification(
                             context.Notifications,
                             document.DocumentCode!,
-                            document.GetDocumentReferenceIdentifier()!
+                            document.GetDocumentReferenceIdentifier()
                         )
                         .ToArray(),
                     Cheds: FindTrachesCheds(context.Cheds, document.DocumentReference?.Value!).ToArray()
@@ -201,7 +201,17 @@ public class CheckProcessor(
         {
             foreach (var (document, _, _) in awaitingChed)
             {
-                RunIuuEngine("UNKNOWN", context, clearanceRequest, commodity, checkCode, document, null, output);
+                output.Add(
+                    RunIuuEngine(
+                        Constants.ChedSource.Unknown,
+                        context,
+                        clearanceRequest,
+                        commodity,
+                        checkCode,
+                        document,
+                        null
+                    )
+                );
             }
 
             return output.Distinct().ToList();
@@ -212,15 +222,16 @@ public class CheckProcessor(
         {
             foreach (var document in fisDocuments)
             {
-                RunIuuEngine(
-                    Constants.IuuSource.Fis,
-                    context,
-                    clearanceRequest,
-                    commodity,
-                    checkCode,
-                    document,
-                    null,
-                    output
+                output.Add(
+                    RunIuuEngine(
+                        Constants.IuuSource.Fis,
+                        context,
+                        clearanceRequest,
+                        commodity,
+                        checkCode,
+                        document,
+                        null
+                    )
                 );
             }
 
@@ -233,15 +244,16 @@ public class CheckProcessor(
             {
                 foreach (var ched in cheds)
                 {
-                    RunIuuEngine(
-                        Constants.IuuSource.Fis,
-                        context,
-                        clearanceRequest,
-                        commodity,
-                        checkCode,
-                        document,
-                        ched,
-                        output
+                    output.Add(
+                        RunIuuEngine(
+                            Constants.IuuSource.Fis,
+                            context,
+                            clearanceRequest,
+                            commodity,
+                            checkCode,
+                            document,
+                            ched
+                        )
                     );
                 }
             }
@@ -249,20 +261,21 @@ public class CheckProcessor(
             return output.Distinct().ToList();
         }
 
-        RunIuuEngine("UNKNOWN", context, clearanceRequest, commodity, checkCode, null, null, output);
+        output.Add(
+            RunIuuEngine(Constants.ChedSource.Unknown, context, clearanceRequest, commodity, checkCode, null, null)
+        );
 
         return output;
     }
 
-    private void RunIuuEngine(
+    private CheckDecisionResult RunIuuEngine(
         string source,
         DecisionContext context,
         CustomsDeclarationWrapper clearanceRequest,
         Commodity commodity,
         CheckCode checkCode,
         ImportDocument? document,
-        DefraUNVTDCHEDProfile? ched,
-        List<CheckDecisionResult> output
+        DefraUNVTDCHEDProfile? ched
     )
     {
         var resolverContext = new DecisionEngineContext(
@@ -277,21 +290,19 @@ public class CheckProcessor(
         );
 
         var result = RunEngine(source, checkCode, resolverContext);
-        output.Add(
-            new CheckDecisionResult(
-                null,
-                ched,
-                clearanceRequest.MovementReferenceNumber,
-                commodity.ItemNumber!.Value,
-                document is null ? string.Empty : document.DocumentReference?.Value,
-                document?.DocumentCode,
-                checkCode.Value,
-                result.Code,
-                result.RuleName,
-                result.Mode,
-                result.Level,
-                result.FurtherDetail
-            )
+        return new CheckDecisionResult(
+            null,
+            ched,
+            clearanceRequest.MovementReferenceNumber,
+            commodity.ItemNumber!.Value,
+            document is null ? string.Empty : document.DocumentReference?.Value,
+            document?.DocumentCode,
+            checkCode.Value,
+            result.Code,
+            result.RuleName,
+            result.Mode,
+            result.Level,
+            result.FurtherDetail
         );
     }
 

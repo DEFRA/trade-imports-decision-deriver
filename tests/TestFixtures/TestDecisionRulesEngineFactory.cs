@@ -14,11 +14,11 @@ namespace Defra.TradeImportsDecisionDeriver.TestFixtures;
 
 public class TestDecisionRulesEngineFactory : IDecisionRulesEngineFactory
 {
-    private static readonly IServiceProvider s_defaultServiceProvider = BuildServiceProvider(
+    private static readonly ServiceProvider s_defaultServiceProvider = BuildServiceProvider(
         Substitute.For<ITradeImportsDataApiClient>()
     );
 
-    private readonly IServiceProvider _serviceProvider;
+    private readonly ServiceProvider _serviceProvider;
 
     public TestDecisionRulesEngineFactory()
         : this(s_defaultServiceProvider) { }
@@ -27,12 +27,12 @@ public class TestDecisionRulesEngineFactory : IDecisionRulesEngineFactory
     public TestDecisionRulesEngineFactory(ITradeImportsDataApiClient apiClient)
         : this(BuildServiceProvider(apiClient)) { }
 
-    private TestDecisionRulesEngineFactory(IServiceProvider serviceProvider)
+    private TestDecisionRulesEngineFactory(ServiceProvider serviceProvider)
     {
         _serviceProvider = serviceProvider;
     }
 
-    private static IServiceProvider BuildServiceProvider(ITradeImportsDataApiClient apiClient) =>
+    private static ServiceProvider BuildServiceProvider(ITradeImportsDataApiClient apiClient) =>
         new ServiceCollection()
             .AddSingleton<OrphanCheckCodeDecisionRule>()
             .AddSingleton<UnlinkedNotificationDecisionRule>()

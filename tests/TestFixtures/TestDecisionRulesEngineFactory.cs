@@ -14,43 +14,62 @@ namespace Defra.TradeImportsDecisionDeriver.TestFixtures;
 
 public class TestDecisionRulesEngineFactory : IDecisionRulesEngineFactory
 {
-    private static readonly IServiceProvider sp = new ServiceCollection()
-        .AddSingleton<OrphanCheckCodeDecisionRule>()
-        .AddSingleton<UnlinkedNotificationDecisionRule>()
-        .AddSingleton<WrongChedTypeDecisionRule>()
-        .AddSingleton<TerminalStatusDecisionRule>()
-        .AddSingleton<AmendDecisionRule>()
-        .AddSingleton<InspectionRequiredDecisionRule>()
-        .AddSingleton<CvedaDecisionRule>()
-        .AddSingleton<CvedpIuuCheckRule>()
-        .AddSingleton<CvedpDecisionRule>()
-        .AddSingleton<ChedppDecisionRule>()
-        .AddSingleton<CedDecisionRule>()
-        .AddSingleton<CommodityCodeDecisionRule>()
-        .AddSingleton<CommodityQuantityCheckDecisionRule>()
-        .AddSingleton<UnknownChedTypeDecisionRule>()
-        .AddSingleton<TracesTerminalStatusDecisionRule>()
-        .AddSingleton<TracesCvedpIuuCheckRule>()
-        .AddSingleton<TracesCvedpDecisionRule>()
-        .AddSingleton<TracesCedDecisionRule>()
-        .AddSingleton<TracesChedppDecisionRule>()
-        .AddSingleton<TracesCvedaDecisionRule>()
-        .AddSingleton<TracesReservationDecisionRule>()
-        .AddSingleton<TracesCommodityQuantityCheckDecisionRule>()
-        .AddSingleton<TracesCommodityCodeDecisionRule>()
-        .AddSingleton(CreateQuantityManagementClient())
-        .AddSingleton(Substitute.For<ITradeImportsDataApiClient>())
-        .AddOptions()
-        .Configure<DecisionRulesOptions>(c =>
-        {
-            c.Ipaffs.CommodityQuantityCheckDecisionRule = CreateCommodityQuantityCheckDecisionRuleOptions();
-        })
-        .AddLogging()
-        .BuildServiceProvider();
+    private static readonly IServiceProvider s_defaultServiceProvider = BuildServiceProvider(
+        Substitute.For<ITradeImportsDataApiClient>()
+    );
+
+    private readonly IServiceProvider _serviceProvider;
+
+    public TestDecisionRulesEngineFactory()
+        : this(s_defaultServiceProvider) { }
+
+    /// <summary>Uses the given Data API client, e.g. to return FIS notifications.</summary>
+    public TestDecisionRulesEngineFactory(ITradeImportsDataApiClient apiClient)
+        : this(BuildServiceProvider(apiClient)) { }
+
+    private TestDecisionRulesEngineFactory(IServiceProvider serviceProvider)
+    {
+        _serviceProvider = serviceProvider;
+    }
+
+    private static IServiceProvider BuildServiceProvider(ITradeImportsDataApiClient apiClient) =>
+        new ServiceCollection()
+            .AddSingleton<OrphanCheckCodeDecisionRule>()
+            .AddSingleton<UnlinkedNotificationDecisionRule>()
+            .AddSingleton<WrongChedTypeDecisionRule>()
+            .AddSingleton<TerminalStatusDecisionRule>()
+            .AddSingleton<AmendDecisionRule>()
+            .AddSingleton<InspectionRequiredDecisionRule>()
+            .AddSingleton<CvedaDecisionRule>()
+            .AddSingleton<CvedpIuuCheckRule>()
+            .AddSingleton<CvedpDecisionRule>()
+            .AddSingleton<ChedppDecisionRule>()
+            .AddSingleton<CedDecisionRule>()
+            .AddSingleton<CommodityCodeDecisionRule>()
+            .AddSingleton<CommodityQuantityCheckDecisionRule>()
+            .AddSingleton<UnknownChedTypeDecisionRule>()
+            .AddSingleton<TracesTerminalStatusDecisionRule>()
+            .AddSingleton<FisIuuCheckRule>()
+            .AddSingleton<TracesCvedpDecisionRule>()
+            .AddSingleton<TracesCedDecisionRule>()
+            .AddSingleton<TracesChedppDecisionRule>()
+            .AddSingleton<TracesCvedaDecisionRule>()
+            .AddSingleton<TracesReservationDecisionRule>()
+            .AddSingleton<TracesCommodityQuantityCheckDecisionRule>()
+            .AddSingleton<TracesCommodityCodeDecisionRule>()
+            .AddSingleton(CreateQuantityManagementClient())
+            .AddSingleton(apiClient)
+            .AddOptions()
+            .Configure<DecisionRulesOptions>(c =>
+            {
+                c.Ipaffs.CommodityQuantityCheckDecisionRule = CreateCommodityQuantityCheckDecisionRuleOptions();
+            })
+            .AddLogging()
+            .BuildServiceProvider();
 
     public DecisionRulesEngine Get(string source, string? notificationType)
     {
-        return new DecisionRulesEngineFactory(sp).Get(source, notificationType);
+        return new DecisionRulesEngineFactory(_serviceProvider).Get(source, notificationType);
     }
 
     public static CommodityQuantityCheckDecisionRuleOptions CreateCommodityQuantityCheckDecisionRuleOptions()

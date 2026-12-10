@@ -35,6 +35,11 @@ public class CheckProcessor(
         var checkCodeValue = check.CheckCode!;
         var checkCode = new CheckCode { Value = checkCodeValue };
 
+        if (checkCode.IsIuu())
+        {
+            return ProcessIuu(context, clearanceRequest, commodity, checkCode, documents);
+        }
+
         var output = new List<CheckDecisionResult>(documents.Length);
         var foundValidDocument = false;
 
@@ -134,6 +139,160 @@ public class CheckProcessor(
         }
 
         return output.Distinct().ToList();
+    }
+
+    /// <summary>
+    /// H224 is decided from the item's documents rather than from the source system of a CHED-P:
+    /// 1. an IPAFFS CHED-P is matched: existing IPAFFS behaviour, any FIS notification is ignored;
+    /// 2. a CHED-P is referenced but not yet received: wait for it (it may be an IPAFFS CHED-P);
+    /// 3. a FIS notification is referenced: decide from the FIS notification, no CHED-P required;
+    /// 4. a TRACES CHED-P is matched but no FIS notification is referenced: no IUU certificate (E76);
+    /// 5. nothing is referenced: orphan check code.
+    /// </summary>
+    private List<CheckDecisionResult> ProcessIuu(
+        DecisionContext context,
+        CustomsDeclarationWrapper clearanceRequest,
+        Commodity commodity,
+        CheckCode checkCode,
+        ImportDocument[] documents
+    )
+    {
+        var output = new List<CheckDecisionResult>();
+
+        var chedDocuments = documents
+            .Where(document =>
+                checkCode.IsValidDocumentCode(document.DocumentCode) && document.HasValidDocumentReference()
+            )
+            .Select(document =>
+                (
+                    Document: document,
+                    Notifications: FindDecisionImportPreNotification(
+                            context.Notifications,
+                            document.DocumentCode!,
+                            document.GetDocumentReferenceIdentifier()!
+                        )
+                        .ToArray(),
+                    Cheds: FindTrachesCheds(context.Cheds, document.DocumentReference?.Value!).ToArray()
+                )
+            )
+            .ToArray();
+
+        var ipaffsMatched = chedDocuments.Where(x => x.Notifications.Length > 0).ToArray();
+        if (ipaffsMatched.Length > 0)
+        {
+            foreach (var (document, notifications, _) in ipaffsMatched)
+            {
+                ProcessImportPreNotification(
+                    context,
+                    clearanceRequest,
+                    commodity,
+                    notifications,
+                    checkCode,
+                    document,
+                    output
+                );
+            }
+
+            return output.Distinct().ToList();
+        }
+
+        var awaitingChed = chedDocuments.Where(x => x.Cheds.Length == 0).ToArray();
+        if (awaitingChed.Length > 0)
+        {
+            foreach (var (document, _, _) in awaitingChed)
+            {
+                RunIuuEngine("UNKNOWN", context, clearanceRequest, commodity, checkCode, document, null, output);
+            }
+
+            return output.Distinct().ToList();
+        }
+
+        var fisDocuments = documents.Where(document => document.HasFisNotificationReference()).ToArray();
+        if (fisDocuments.Length > 0)
+        {
+            foreach (var document in fisDocuments)
+            {
+                RunIuuEngine(
+                    Constants.IuuSource.Fis,
+                    context,
+                    clearanceRequest,
+                    commodity,
+                    checkCode,
+                    document,
+                    null,
+                    output
+                );
+            }
+
+            return output.Distinct().ToList();
+        }
+
+        if (chedDocuments.Length > 0)
+        {
+            foreach (var (document, _, cheds) in chedDocuments)
+            {
+                foreach (var ched in cheds)
+                {
+                    RunIuuEngine(
+                        Constants.IuuSource.Fis,
+                        context,
+                        clearanceRequest,
+                        commodity,
+                        checkCode,
+                        document,
+                        ched,
+                        output
+                    );
+                }
+            }
+
+            return output.Distinct().ToList();
+        }
+
+        RunIuuEngine("UNKNOWN", context, clearanceRequest, commodity, checkCode, null, null, output);
+
+        return output;
+    }
+
+    private void RunIuuEngine(
+        string source,
+        DecisionContext context,
+        CustomsDeclarationWrapper clearanceRequest,
+        Commodity commodity,
+        CheckCode checkCode,
+        ImportDocument? document,
+        DefraUNVTDCHEDProfile? ched,
+        List<CheckDecisionResult> output
+    )
+    {
+        var resolverContext = new DecisionEngineContext(
+            context,
+            decisionRulesOptions.Value,
+            null!,
+            clearanceRequest,
+            commodity,
+            checkCode,
+            document,
+            ched
+        );
+
+        var result = RunEngine(source, checkCode, resolverContext);
+        output.Add(
+            new CheckDecisionResult(
+                null,
+                ched,
+                clearanceRequest.MovementReferenceNumber,
+                commodity.ItemNumber!.Value,
+                document is null ? string.Empty : document.DocumentReference?.Value,
+                document?.DocumentCode,
+                checkCode.Value,
+                result.Code,
+                result.RuleName,
+                result.Mode,
+                result.Level,
+                result.FurtherDetail
+            )
+        );
     }
 
     private List<CheckDecisionResult> ProcessNotification(

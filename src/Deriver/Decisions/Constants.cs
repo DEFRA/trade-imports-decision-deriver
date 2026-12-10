@@ -9,6 +9,11 @@ public static class Constants
         public const string Ipaffs = "IPAFFS";
         public const string Traces = "TRACES";
     }
+
+    public static class IuuSource
+    {
+        public const string Fis = "FIS";
+    }
 }
 
 public static class CommodityRiskResultPhsiDecision

@@ -31,6 +31,11 @@ public sealed class DecisionRulesEngineFactory(IServiceProvider serviceProvider)
             key,
             k =>
             {
+                if (source == Constants.IuuSource.Fis)
+                {
+                    return CreateEngineForFis(notificationType ?? "Unknown");
+                }
+
                 return notificationType switch
                 {
                     ImportNotificationType.Cveda => source == Constants.ChedSource.Traces
@@ -54,6 +59,19 @@ public sealed class DecisionRulesEngineFactory(IServiceProvider serviceProvider)
                     ),
                 };
             }
+        );
+    }
+
+    private DecisionRulesEngine CreateEngineForFis(string chedType)
+    {
+        var rules = new List<IDecisionRule> { AddRule<FisIuuCheckRule>() };
+
+        return new DecisionRulesEngine(
+            Constants.IuuSource.Fis,
+            chedType,
+            rules,
+            serviceProvider.GetRequiredService<ILogger<DecisionRulesEngine>>(),
+            _options
         );
     }
 
@@ -85,7 +103,6 @@ public sealed class DecisionRulesEngineFactory(IServiceProvider serviceProvider)
             AddRule<TracesCommodityQuantityCheckDecisionRule>(),
             AddRule<TracesCommodityCodeDecisionRule>(),
             AddRule<TracesTerminalStatusDecisionRule>(),
-            AddRule<TracesCvedpIuuCheckRule>(),
             AddRule<TracesCvedpDecisionRule>(),
         };
 

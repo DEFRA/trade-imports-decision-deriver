@@ -57,7 +57,7 @@ public class CheckProcessor(
             var documentCode = document.DocumentCode!;
             var documentIdentifier = document.GetDocumentReferenceIdentifier();
 
-            var cheds = FindTrachesCheds(context.Cheds, document.DocumentReference?.Value!);
+            var cheds = FindTracesCheds(context.Cheds, document.DocumentReference?.Value!);
 
             var notifications = FindDecisionImportPreNotification(
                 context.Notifications,
@@ -172,7 +172,7 @@ public class CheckProcessor(
                             document.GetDocumentReferenceIdentifier()
                         )
                         .ToArray(),
-                    Cheds: FindTrachesCheds(context.Cheds, document.DocumentReference?.Value!).ToArray()
+                    Cheds: FindTracesCheds(context.Cheds, document.DocumentReference?.Value!).ToArray()
                 )
             )
             .ToArray();
@@ -488,7 +488,7 @@ public class CheckProcessor(
             select candidate;
     }
 
-    private static IEnumerable<DefraUNVTDCHEDProfile> FindTrachesCheds(
+    private static IEnumerable<DefraUNVTDCHEDProfile> FindTracesCheds(
         List<DefraUNVTDCHEDProfile> cheds,
         string documentIdentifier
     )

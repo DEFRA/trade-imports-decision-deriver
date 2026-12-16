@@ -22,7 +22,7 @@ When events are received the Decision Deriver will determine if there is enough 
 
 ### Prerequisites
 
-- .NET 9 SDK
+- .NET 11 SDK
 - Docker
   - localstack - used for local queuing
   - wiremock - used for mocking out http requests
@@ -30,7 +30,7 @@ When events are received the Decision Deriver will determine if there is enough 
 
 ### Setup Process
 
-- Install the .NET 9 SDK
+- Install the .NET 11 SDK
 - Install Docker
   - Run the following Docker Compose to set up locally running queues for testing
   ```bash

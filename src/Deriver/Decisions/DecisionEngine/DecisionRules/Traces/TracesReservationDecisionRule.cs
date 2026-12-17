@@ -22,7 +22,7 @@ public sealed class TracesReservationDecisionRule(
     {
         var result = next(context);
 
-        if (!result.Code.IsRelease() || context.Level3Succeeded != true)
+        if (!result.Code.IsRelease() || context.Level3Succeeded != true || context.CheckCode.IsIuu())
         {
             context.Logger.LogInformation(
                 "Skipping reservation for {Ched} : {Mrn}",
@@ -32,61 +32,12 @@ public sealed class TracesReservationDecisionRule(
             return result;
         }
 
-        context.Logger.LogInformation(
-            "Running reservation for {Ched} : {Mrn}",
-            context.Ched?.ExchangedDocument.Identifier,
-            context.ClearanceRequest.MovementReferenceNumber
-        );
+        var outcome = GetOrReserve(context);
 
-        var request = new ChedReservationRequest { Items = BuildReservationItems(context) };
-
-        // usage of .GetAwaiter().GetResult(); is temp until we can refactor the decision engine to be async
-        var response = quantityManagementClient
-            .PutChedReservation(
-                context.Ched?.ExchangedDocument.Identifier!,
-                context.ClearanceRequest.MovementReferenceNumber,
-                request,
-                CancellationToken.None
-            )
-            .GetAwaiter()
-            .GetResult();
-
-        if (response.IsSuccessful)
+        if (outcome.Succeeded)
             return new DecisionEngineResult(DecisionCode.C03, nameof(TracesReservationDecisionRule));
 
-        var internalCode = DecisionInternalFurtherDetail.E40;
-        if (response.Error is ApiException apiEx)
-        {
-            // Deserialize with default (case-sensitive) options rather than apiEx.GetContentAsAsync: Refit's
-            // default options are case-insensitive, so "reason" binds to the read-only Reason property and is
-            // dropped instead of landing in Extensions, which is where Reason reads it from.
-            var problem = TryReadProblemDetails(apiEx.Content);
-
-            switch (problem?.Reason)
-            {
-                case ReservationFailureReason.CnCodesMismatch:
-                    internalCode = DecisionInternalFurtherDetail.E41;
-                    break;
-                case ReservationFailureReason.InappropriateStatus:
-                    internalCode = DecisionInternalFurtherDetail.E42;
-                    break;
-                case ReservationFailureReason.QuantitiesInsufficient:
-                    internalCode = DecisionInternalFurtherDetail.E43;
-                    break;
-                case ReservationFailureReason.WriteOffExists:
-                    internalCode = DecisionInternalFurtherDetail.E44;
-                    break;
-                case ReservationFailureReason.LineNumbersMismatch:
-                    internalCode = DecisionInternalFurtherDetail.E45;
-                    break;
-                case ReservationFailureReason.MeasurementUnitMismatch:
-                    internalCode = DecisionInternalFurtherDetail.E46;
-                    break;
-                case ReservationFailureReason.QuantitiesCannotBeValidated:
-                    internalCode = DecisionInternalFurtherDetail.E47;
-                    break;
-            }
-        }
+        var internalCode = outcome.FurtherDetail;
 
         switch (options.Value.Traces.Level4Mode)
         {
@@ -110,6 +61,66 @@ public sealed class TracesReservationDecisionRule(
                 );
                 return result;
         }
+    }
+
+    // The engine runs once per check/document/CHED combination for a commodity, but a reservation covers the
+    // whole CHED against the MRN. Reserve once per decision run and share the outcome, otherwise Quantity
+    // Management records a separate reservation for every combination.
+    private ReservationOutcome GetOrReserve(DecisionEngineContext context)
+    {
+        var chedId = context.Ched?.ExchangedDocument.Identifier!;
+        var mrn = context.ClearanceRequest.MovementReferenceNumber;
+        var key = (chedId, mrn);
+
+        if (context.DecisionContext.ReservationOutcomes.TryGetValue(key, out var existing))
+        {
+            context.Logger.LogInformation(
+                "Reusing reservation outcome for {Ched} : {Mrn} from earlier in this decision run",
+                chedId,
+                mrn
+            );
+            return existing;
+        }
+
+        context.Logger.LogInformation("Running reservation for {Ched} : {Mrn}", chedId, mrn);
+
+        var request = new ChedReservationRequest { Items = BuildReservationItems(context) };
+
+        // usage of .GetAwaiter().GetResult(); is temp until we can refactor the decision engine to be async
+        var response = quantityManagementClient
+            .PutChedReservation(chedId, mrn, request, CancellationToken.None)
+            .GetAwaiter()
+            .GetResult();
+
+        var outcome = response.IsSuccessful
+            ? new ReservationOutcome(true, default)
+            : new ReservationOutcome(false, MapFailure(response.Error));
+
+        context.DecisionContext.ReservationOutcomes[key] = outcome;
+        return outcome;
+    }
+
+    private static DecisionInternalFurtherDetail MapFailure(Exception? error)
+    {
+        if (error is not ApiException apiEx)
+            return DecisionInternalFurtherDetail.E40;
+
+        // Deserialize with default (case-sensitive) options rather than apiEx.GetContentAsAsync: Refit's
+        // default options are case-insensitive, so "reason" binds to the read-only Reason property and is
+        // dropped instead of landing in Extensions, which is where Reason reads it from.
+        var problem = TryReadProblemDetails(apiEx.Content);
+
+        return problem?.Reason switch
+        {
+            ReservationFailureReason.CnCodesMismatch => DecisionInternalFurtherDetail.E41,
+            ReservationFailureReason.InappropriateStatus => DecisionInternalFurtherDetail.E42,
+            ReservationFailureReason.QuantitiesInsufficient => DecisionInternalFurtherDetail.E43,
+            ReservationFailureReason.WriteOffExists => DecisionInternalFurtherDetail.E44,
+            ReservationFailureReason.LineNumbersMismatch => DecisionInternalFurtherDetail.E45,
+            ReservationFailureReason.MeasurementUnitMismatch => DecisionInternalFurtherDetail.E46,
+            ReservationFailureReason.QuantitiesCannotBeValidated => DecisionInternalFurtherDetail.E47,
+            _ => DecisionInternalFurtherDetail.E40,
+        };
     }
 
     private static ChedReservationProblemDetails? TryReadProblemDetails(string? content)

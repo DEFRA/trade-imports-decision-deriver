@@ -35,7 +35,7 @@ public sealed class TracesCommodityQuantityCheckDecisionRule : CommodityQuantity
             ));
     }
 
-    private static decimal? ConvertWeightToKgm(UneceWeightMeasure? weight)
+    internal static decimal? ConvertWeightToKgm(UneceWeightMeasure? weight)
     {
         var value = ParseDecimal(weight?.Content);
 
@@ -52,6 +52,6 @@ public sealed class TracesCommodityQuantityCheckDecisionRule : CommodityQuantity
         return s_weightConversionFactorsToKgm.TryGetValue(weight.UnitCode, out var factor) ? value * factor : null;
     }
 
-    private static decimal? ParseDecimal(string? value) =>
+    internal static decimal? ParseDecimal(string? value) =>
         decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out var result) ? result : null;
 }

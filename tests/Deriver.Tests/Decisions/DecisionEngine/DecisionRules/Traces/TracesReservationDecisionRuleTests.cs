@@ -769,6 +769,119 @@ public class TracesReservationDecisionRuleTests
             .BeEquivalentTo([(1, 1), (2, 1), (3, 2)]);
     }
 
+    [Fact]
+    public void Execute_WhenDeclarationItemsMatchSeveralChedLines_AllocatesTheMrnTotalOnceAcrossTheLines()
+    {
+        // MRN items of 49 and 1 against CHED lines of 100 and 50 for the same commodity code reserve 50 in all,
+        // not the MRN total against every line
+        StubNext(DecisionCode.C02);
+        var context = CreateContextWithSecondWeightLine(secondLineWeight: "50");
+        var firstItem = context.Commodity;
+        SetCommodities(
+            context,
+            CreateMatchingCommodity(firstItem, itemNumber: 1, netMass: 49),
+            CreateMatchingCommodity(firstItem, itemNumber: 2, netMass: 1)
+        );
+        var capturedRequest = StubResponseAndCapture(HttpStatusCode.OK);
+
+        CreateRule().Execute(context, _mockNext);
+
+        capturedRequest.Request.Should().NotBeNull();
+        capturedRequest
+            .Request!.Items.Select(item => (item.GoodsItemNumber, item.CertificateLineNumber, item.NetWeightQuantity))
+            .Should()
+            .BeEquivalentTo([(1, 1, (decimal?)49), (2, 1, (decimal?)1)]);
+    }
+
+    [Fact]
+    public void Execute_WhenDeclarationExceedsTheFirstChedLine_SplitsTheRemainderOntoTheNextLine()
+    {
+        StubNext(DecisionCode.C02);
+        var context = CreateContextWithSecondWeightLine(secondLineWeight: "50");
+        var firstItem = context.Commodity;
+        SetCommodities(
+            context,
+            CreateMatchingCommodity(firstItem, itemNumber: 1, netMass: 80),
+            CreateMatchingCommodity(firstItem, itemNumber: 2, netMass: 40)
+        );
+        var capturedRequest = StubResponseAndCapture(HttpStatusCode.OK);
+
+        CreateRule().Execute(context, _mockNext);
+
+        capturedRequest.Request.Should().NotBeNull();
+        capturedRequest
+            .Request!.Items.Select(item => (item.GoodsItemNumber, item.CertificateLineNumber, item.NetWeightQuantity))
+            .Should()
+            .BeEquivalentTo([(1, 1, (decimal?)80), (2, 1, (decimal?)20), (2, 2, (decimal?)20)]);
+    }
+
+    [Fact]
+    public void Execute_WhenDeclarationExceedsEveryChedLine_PutsTheExcessOnTheLastLineSoItIsStillReserved()
+    {
+        StubNext(DecisionCode.C02);
+        var context = CreateContextWithSecondWeightLine(secondLineWeight: "50");
+        var firstItem = context.Commodity;
+        SetCommodities(
+            context,
+            CreateMatchingCommodity(firstItem, itemNumber: 1, netMass: 120),
+            CreateMatchingCommodity(firstItem, itemNumber: 2, netMass: 40)
+        );
+        var capturedRequest = StubResponseAndCapture(HttpStatusCode.OK);
+
+        CreateRule().Execute(context, _mockNext);
+
+        capturedRequest.Request.Should().NotBeNull();
+        capturedRequest
+            .Request!.Items.Select(item => (item.GoodsItemNumber, item.CertificateLineNumber, item.NetWeightQuantity))
+            .Should()
+            .BeEquivalentTo([(1, 1, (decimal?)100), (1, 2, (decimal?)20), (2, 2, (decimal?)40)]);
+        capturedRequest.Request.Items.Sum(item => item.NetWeightQuantity).Should().Be(160);
+    }
+
+    [Fact]
+    public void Execute_WhenChedLineWeightIsNotInKgm_ConvertsItBeforeAllocating()
+    {
+        StubNext(DecisionCode.C02);
+        var context = CreateContextWithSecondWeightLine(secondLineWeight: "50");
+        var tradeLineItems = context.Ched!.SpecifiedConsignment!.IncludedConsignmentItem![0].IncludedTradeLineItem!;
+        tradeLineItems[0] = new TradeLineItem()
+        {
+            SequenceNumeric = 1,
+            ApplicableClassification = tradeLineItems[0].ApplicableClassification,
+            NetWeight = new UneceWeightMeasure() { Content = "0.03", UnitCode = "TNE" },
+        };
+        var firstItem = context.Commodity;
+        SetCommodities(context, CreateMatchingCommodity(firstItem, itemNumber: 1, netMass: 50));
+        var capturedRequest = StubResponseAndCapture(HttpStatusCode.OK);
+
+        CreateRule().Execute(context, _mockNext);
+
+        capturedRequest.Request.Should().NotBeNull();
+        capturedRequest
+            .Request!.Items.Select(item => (item.GoodsItemNumber, item.CertificateLineNumber, item.NetWeightQuantity))
+            .Should()
+            .BeEquivalentTo([(1, 1, (decimal?)30), (1, 2, (decimal?)20)]);
+    }
+
+    private static DecisionEngineContext CreateContextWithSecondWeightLine(string secondLineWeight)
+    {
+        return CreateContext(
+            netWeightUnitCode: "KGM",
+            additionalTradeLineItems:
+            [
+                new TradeLineItem()
+                {
+                    SequenceNumeric = 2,
+                    ApplicableClassification =
+                    [
+                        new ApplicableClassification() { ClassCode = new CodedValue { Value = "0207146000" } },
+                    ],
+                    NetWeight = new UneceWeightMeasure() { Content = secondLineWeight, UnitCode = "KGM" },
+                },
+            ]
+        );
+    }
+
     private static void SetCommodities(DecisionEngineContext context, params Commodity[] commodities)
     {
         context.ClearanceRequest.CustomsDeclaration.ClearanceRequest!.Commodities = commodities;

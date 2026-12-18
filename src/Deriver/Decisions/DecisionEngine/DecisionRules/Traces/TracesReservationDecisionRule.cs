@@ -138,52 +138,122 @@ public sealed class TracesReservationDecisionRule(
         }
     }
 
+    // The MRN's declared quantity is allocated across the CHED lines it matches, never reserved in full
+    // against each one: a declaration item whose commodity code matches several CHED lines would otherwise
+    // be reserved once per line and over-claim the CHED. Each CHED line takes up to its own quantity, in
+    // line order; whatever is left of a declaration item goes against the last line it matches, so an
+    // over-declaration still reaches Quantity Management and is rejected there.
     private static ReservationCommodityItem[] BuildReservationItems(DecisionEngineContext context)
     {
         var consignmentItems = context.Ched?.SpecifiedConsignment?.IncludedConsignmentItem ?? [];
         var mrnCommodities = context.ClearanceRequest.CustomsDeclaration.ClearanceRequest?.Commodities ?? [];
         var chedDocumentIdentifier = context.ImportDocument?.DocumentReference?.Value;
 
+        var lines = consignmentItems
+            .SelectMany(item => item.IncludedTradeLineItem ?? [])
+            .Select(tradeLineItem => BuildLine(tradeLineItem, mrnCommodities, chedDocumentIdentifier))
+            .Where(line => line != null)
+            .Select(line => line!)
+            .ToList();
+
+        var lastLineIndexByCommodity = new Dictionary<Commodity, int>(ReferenceEqualityComparer.Instance);
+        for (var index = 0; index < lines.Count; index++)
+        {
+            foreach (var match in lines[index].Matches)
+            {
+                lastLineIndexByCommodity[match.Commodity] = index;
+            }
+        }
+
+        var remainingByCommodity = new Dictionary<Commodity, decimal>(ReferenceEqualityComparer.Instance);
         var items = new List<ReservationCommodityItem>();
 
-        foreach (var tradeLineItem in consignmentItems.SelectMany(item => item.IncludedTradeLineItem ?? []))
+        for (var index = 0; index < lines.Count; index++)
         {
-            var classCode = tradeLineItem
-                .ApplicableClassification?.Select(classification => classification.ClassCode?.Value)
-                .FirstOrDefault(value => !string.IsNullOrEmpty(value));
+            var line = lines[index];
+            var capacityLeft = line.Capacity;
 
-            if (classCode == null)
+            foreach (var (commodity, quantity) in line.Matches)
             {
-                continue;
-            }
+                var remaining = remainingByCommodity.TryGetValue(commodity, out var left) ? left : quantity;
 
-            // Every declaration item for this CHED line is reserved, not just the first, as several
-            // declaration items can share a commodity code against a single CHED trade line
-            var matchedCommodities = mrnCommodities.Where(mrn =>
-                mrn.TaricCommodityCode?.StartsWith(classCode, StringComparison.OrdinalIgnoreCase) == true
-                && mrn.Documents?.Any(document => document.DocumentReference?.Value == chedDocumentIdentifier) == true
-            );
-
-            var useNetVolume = UsesNetVolume(tradeLineItem);
-
-            foreach (var matchedCommodity in matchedCommodities)
-            {
-                // Net volume is a count (e.g. H87 pieces) so must come from supplementary units, never net mass
-                var quantity = useNetVolume
-                    ? matchedCommodity.SupplementaryUnits
-                    : matchedCommodity.NetMass ?? matchedCommodity.SupplementaryUnits;
-
-                if (quantity == null)
+                if (remaining <= 0)
                 {
                     continue;
                 }
 
-                items.Add(CreateReservationItem(tradeLineItem, matchedCommodity, classCode, quantity, useNetVolume));
+                var allocation =
+                    capacityLeft == null || lastLineIndexByCommodity[commodity] == index
+                        ? remaining
+                        : Math.Min(remaining, Math.Max(capacityLeft.Value, 0));
+
+                if (allocation <= 0)
+                {
+                    continue;
+                }
+
+                items.Add(
+                    CreateReservationItem(line.TradeLineItem, commodity, line.ClassCode, allocation, line.UseNetVolume)
+                );
+                remainingByCommodity[commodity] = remaining - allocation;
+                capacityLeft -= allocation;
             }
         }
 
         return items.ToArray();
     }
+
+    private static ReservationLine? BuildLine(
+        TradeLineItem tradeLineItem,
+        IEnumerable<Commodity> mrnCommodities,
+        string? chedDocumentIdentifier
+    )
+    {
+        var classCode = tradeLineItem
+            .ApplicableClassification?.Select(classification => classification.ClassCode?.Value)
+            .FirstOrDefault(value => !string.IsNullOrEmpty(value));
+
+        if (classCode == null)
+        {
+            return null;
+        }
+
+        var useNetVolume = UsesNetVolume(tradeLineItem);
+
+        // Every declaration item for this CHED line is considered, not just the first, as several
+        // declaration items can share a commodity code against a single CHED trade line
+        var matches = mrnCommodities
+            .Where(mrn =>
+                mrn.TaricCommodityCode?.StartsWith(classCode, StringComparison.OrdinalIgnoreCase) == true
+                && mrn.Documents?.Any(document => document.DocumentReference?.Value == chedDocumentIdentifier) == true
+            )
+            // Net volume is a count (e.g. H87 pieces) so must come from supplementary units, never net mass
+            .Select(mrn =>
+                (
+                    Commodity: mrn,
+                    Quantity: useNetVolume ? mrn.SupplementaryUnits : mrn.NetMass ?? mrn.SupplementaryUnits
+                )
+            )
+            .Where(match => match.Quantity != null)
+            .Select(match => (match.Commodity, Quantity: match.Quantity!.Value))
+            .ToList();
+
+        // Weight is reserved in KGM, so the CHED line's weight is converted to match. A line without a
+        // readable quantity places no limit on what is allocated to it.
+        var capacity = useNetVolume
+            ? TracesCommodityQuantityCheckDecisionRule.ParseDecimal(tradeLineItem.NetVolume?.Content)
+            : TracesCommodityQuantityCheckDecisionRule.ConvertWeightToKgm(tradeLineItem.NetWeight);
+
+        return new ReservationLine(tradeLineItem, classCode, useNetVolume, capacity, matches);
+    }
+
+    private sealed record ReservationLine(
+        TradeLineItem TradeLineItem,
+        string ClassCode,
+        bool UseNetVolume,
+        decimal? Capacity,
+        List<(Commodity Commodity, decimal Quantity)> Matches
+    );
 
     private static ReservationCommodityItem CreateReservationItem(
         TradeLineItem tradeLineItem,

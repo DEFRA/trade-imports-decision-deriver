@@ -22,7 +22,7 @@ public sealed class TracesReservationDecisionRule(
     {
         var result = next(context);
 
-        if (!result.Code.IsRelease() || context.Level3Succeeded != true)
+        if (!result.Code.IsRelease() || context.Level3Succeeded != true || context.CheckCode.IsIuu())
         {
             context.Logger.LogInformation(
                 "Skipping reservation for {Ched} : {Mrn}",
@@ -32,61 +32,12 @@ public sealed class TracesReservationDecisionRule(
             return result;
         }
 
-        context.Logger.LogInformation(
-            "Running reservation for {Ched} : {Mrn}",
-            context.Ched?.ExchangedDocument.Identifier,
-            context.ClearanceRequest.MovementReferenceNumber
-        );
+        var outcome = GetOrReserve(context);
 
-        var request = new ChedReservationRequest { Items = BuildReservationItems(context) };
-
-        // usage of .GetAwaiter().GetResult(); is temp until we can refactor the decision engine to be async
-        var response = quantityManagementClient
-            .PutChedReservation(
-                context.Ched?.ExchangedDocument.Identifier!,
-                context.ClearanceRequest.MovementReferenceNumber,
-                request,
-                CancellationToken.None
-            )
-            .GetAwaiter()
-            .GetResult();
-
-        if (response.IsSuccessful)
+        if (outcome.Succeeded)
             return new DecisionEngineResult(DecisionCode.C03, nameof(TracesReservationDecisionRule));
 
-        var internalCode = DecisionInternalFurtherDetail.E40;
-        if (response.Error is ApiException apiEx)
-        {
-            // Deserialize with default (case-sensitive) options rather than apiEx.GetContentAsAsync: Refit's
-            // default options are case-insensitive, so "reason" binds to the read-only Reason property and is
-            // dropped instead of landing in Extensions, which is where Reason reads it from.
-            var problem = TryReadProblemDetails(apiEx.Content);
-
-            switch (problem?.Reason)
-            {
-                case ReservationFailureReason.CnCodesMismatch:
-                    internalCode = DecisionInternalFurtherDetail.E41;
-                    break;
-                case ReservationFailureReason.InappropriateStatus:
-                    internalCode = DecisionInternalFurtherDetail.E42;
-                    break;
-                case ReservationFailureReason.QuantitiesInsufficient:
-                    internalCode = DecisionInternalFurtherDetail.E43;
-                    break;
-                case ReservationFailureReason.WriteOffExists:
-                    internalCode = DecisionInternalFurtherDetail.E44;
-                    break;
-                case ReservationFailureReason.LineNumbersMismatch:
-                    internalCode = DecisionInternalFurtherDetail.E45;
-                    break;
-                case ReservationFailureReason.MeasurementUnitMismatch:
-                    internalCode = DecisionInternalFurtherDetail.E46;
-                    break;
-                case ReservationFailureReason.QuantitiesCannotBeValidated:
-                    internalCode = DecisionInternalFurtherDetail.E47;
-                    break;
-            }
-        }
+        var internalCode = outcome.FurtherDetail;
 
         switch (options.Value.Traces.Level4Mode)
         {
@@ -112,6 +63,66 @@ public sealed class TracesReservationDecisionRule(
         }
     }
 
+    // The engine runs once per check/document/CHED combination for a commodity, but a reservation covers the
+    // whole CHED against the MRN. Reserve once per decision run and share the outcome, otherwise Quantity
+    // Management records a separate reservation for every combination.
+    private ReservationOutcome GetOrReserve(DecisionEngineContext context)
+    {
+        var chedId = context.Ched?.ExchangedDocument.Identifier!;
+        var mrn = context.ClearanceRequest.MovementReferenceNumber;
+        var key = (chedId, mrn);
+
+        if (context.DecisionContext.ReservationOutcomes.TryGetValue(key, out var existing))
+        {
+            context.Logger.LogInformation(
+                "Reusing reservation outcome for {Ched} : {Mrn} from earlier in this decision run",
+                chedId,
+                mrn
+            );
+            return existing;
+        }
+
+        context.Logger.LogInformation("Running reservation for {Ched} : {Mrn}", chedId, mrn);
+
+        var request = new ChedReservationRequest { Items = BuildReservationItems(context) };
+
+        // usage of .GetAwaiter().GetResult(); is temp until we can refactor the decision engine to be async
+        var response = quantityManagementClient
+            .PutChedReservation(chedId, mrn, request, CancellationToken.None)
+            .GetAwaiter()
+            .GetResult();
+
+        var outcome = response.IsSuccessful
+            ? new ReservationOutcome(true, default)
+            : new ReservationOutcome(false, MapFailure(response.Error));
+
+        context.DecisionContext.ReservationOutcomes[key] = outcome;
+        return outcome;
+    }
+
+    private static DecisionInternalFurtherDetail MapFailure(Exception? error)
+    {
+        if (error is not ApiException apiEx)
+            return DecisionInternalFurtherDetail.E40;
+
+        // Deserialize with default (case-sensitive) options rather than apiEx.GetContentAsAsync: Refit's
+        // default options are case-insensitive, so "reason" binds to the read-only Reason property and is
+        // dropped instead of landing in Extensions, which is where Reason reads it from.
+        var problem = TryReadProblemDetails(apiEx.Content);
+
+        return problem?.Reason switch
+        {
+            ReservationFailureReason.CnCodesMismatch => DecisionInternalFurtherDetail.E41,
+            ReservationFailureReason.InappropriateStatus => DecisionInternalFurtherDetail.E42,
+            ReservationFailureReason.QuantitiesInsufficient => DecisionInternalFurtherDetail.E43,
+            ReservationFailureReason.WriteOffExists => DecisionInternalFurtherDetail.E44,
+            ReservationFailureReason.LineNumbersMismatch => DecisionInternalFurtherDetail.E45,
+            ReservationFailureReason.MeasurementUnitMismatch => DecisionInternalFurtherDetail.E46,
+            ReservationFailureReason.QuantitiesCannotBeValidated => DecisionInternalFurtherDetail.E47,
+            _ => DecisionInternalFurtherDetail.E40,
+        };
+    }
+
     private static ChedReservationProblemDetails? TryReadProblemDetails(string? content)
     {
         if (string.IsNullOrEmpty(content))
@@ -127,52 +138,122 @@ public sealed class TracesReservationDecisionRule(
         }
     }
 
+    // The MRN's declared quantity is allocated across the CHED lines it matches, never reserved in full
+    // against each one: a declaration item whose commodity code matches several CHED lines would otherwise
+    // be reserved once per line and over-claim the CHED. Each CHED line takes up to its own quantity, in
+    // line order; whatever is left of a declaration item goes against the last line it matches, so an
+    // over-declaration still reaches Quantity Management and is rejected there.
     private static ReservationCommodityItem[] BuildReservationItems(DecisionEngineContext context)
     {
         var consignmentItems = context.Ched?.SpecifiedConsignment?.IncludedConsignmentItem ?? [];
         var mrnCommodities = context.ClearanceRequest.CustomsDeclaration.ClearanceRequest?.Commodities ?? [];
         var chedDocumentIdentifier = context.ImportDocument?.DocumentReference?.Value;
 
+        var lines = consignmentItems
+            .SelectMany(item => item.IncludedTradeLineItem ?? [])
+            .Select(tradeLineItem => BuildLine(tradeLineItem, mrnCommodities, chedDocumentIdentifier))
+            .Where(line => line != null)
+            .Select(line => line!)
+            .ToList();
+
+        var lastLineIndexByCommodity = new Dictionary<Commodity, int>(ReferenceEqualityComparer.Instance);
+        for (var index = 0; index < lines.Count; index++)
+        {
+            foreach (var match in lines[index].Matches)
+            {
+                lastLineIndexByCommodity[match.Commodity] = index;
+            }
+        }
+
+        var remainingByCommodity = new Dictionary<Commodity, decimal>(ReferenceEqualityComparer.Instance);
         var items = new List<ReservationCommodityItem>();
 
-        foreach (var tradeLineItem in consignmentItems.SelectMany(item => item.IncludedTradeLineItem ?? []))
+        for (var index = 0; index < lines.Count; index++)
         {
-            var classCode = tradeLineItem
-                .ApplicableClassification?.Select(classification => classification.ClassCode?.Value)
-                .FirstOrDefault(value => !string.IsNullOrEmpty(value));
+            var line = lines[index];
+            var capacityLeft = line.Capacity;
 
-            if (classCode == null)
+            foreach (var (commodity, quantity) in line.Matches)
             {
-                continue;
+                var remaining = remainingByCommodity.TryGetValue(commodity, out var left) ? left : quantity;
+
+                if (remaining <= 0)
+                {
+                    continue;
+                }
+
+                var allocation =
+                    capacityLeft == null || lastLineIndexByCommodity[commodity] == index
+                        ? remaining
+                        : Math.Min(remaining, Math.Max(capacityLeft.Value, 0));
+
+                if (allocation <= 0)
+                {
+                    continue;
+                }
+
+                items.Add(
+                    CreateReservationItem(line.TradeLineItem, commodity, line.ClassCode, allocation, line.UseNetVolume)
+                );
+                remainingByCommodity[commodity] = remaining - allocation;
+                capacityLeft -= allocation;
             }
-
-            var matchedCommodity = mrnCommodities.FirstOrDefault(mrn =>
-                mrn.TaricCommodityCode?.StartsWith(classCode, StringComparison.OrdinalIgnoreCase) == true
-                && mrn.Documents?.Any(document => document.DocumentReference?.Value == chedDocumentIdentifier) == true
-            );
-
-            if (matchedCommodity == null)
-            {
-                continue;
-            }
-
-            var useNetVolume = UsesNetVolume(tradeLineItem);
-
-            // Net volume is a count (e.g. H87 pieces) so must come from supplementary units, never net mass
-            var quantity = useNetVolume
-                ? matchedCommodity.SupplementaryUnits
-                : matchedCommodity.NetMass ?? matchedCommodity.SupplementaryUnits;
-
-            if (quantity == null)
-            {
-                continue;
-            }
-
-            items.Add(CreateReservationItem(tradeLineItem, matchedCommodity, classCode, quantity, useNetVolume));
         }
 
         return items.ToArray();
     }
+
+    private static ReservationLine? BuildLine(
+        TradeLineItem tradeLineItem,
+        IEnumerable<Commodity> mrnCommodities,
+        string? chedDocumentIdentifier
+    )
+    {
+        var classCode = tradeLineItem
+            .ApplicableClassification?.Select(classification => classification.ClassCode?.Value)
+            .FirstOrDefault(value => !string.IsNullOrEmpty(value));
+
+        if (classCode == null)
+        {
+            return null;
+        }
+
+        var useNetVolume = UsesNetVolume(tradeLineItem);
+
+        // Every declaration item for this CHED line is considered, not just the first, as several
+        // declaration items can share a commodity code against a single CHED trade line
+        var matches = mrnCommodities
+            .Where(mrn =>
+                mrn.TaricCommodityCode?.StartsWith(classCode, StringComparison.OrdinalIgnoreCase) == true
+                && mrn.Documents?.Any(document => document.DocumentReference?.Value == chedDocumentIdentifier) == true
+            )
+            // Net volume is a count (e.g. H87 pieces) so must come from supplementary units, never net mass
+            .Select(mrn =>
+                (
+                    Commodity: mrn,
+                    Quantity: useNetVolume ? mrn.SupplementaryUnits : mrn.NetMass ?? mrn.SupplementaryUnits
+                )
+            )
+            .Where(match => match.Quantity != null)
+            .Select(match => (match.Commodity, Quantity: match.Quantity!.Value))
+            .ToList();
+
+        // Weight is reserved in KGM, so the CHED line's weight is converted to match. A line without a
+        // readable quantity places no limit on what is allocated to it.
+        var capacity = useNetVolume
+            ? TracesCommodityQuantityCheckDecisionRule.ParseDecimal(tradeLineItem.NetVolume?.Content)
+            : TracesCommodityQuantityCheckDecisionRule.ConvertWeightToKgm(tradeLineItem.NetWeight);
+
+        return new ReservationLine(tradeLineItem, classCode, useNetVolume, capacity, matches);
+    }
+
+    private sealed record ReservationLine(
+        TradeLineItem TradeLineItem,
+        string ClassCode,
+        bool UseNetVolume,
+        decimal? Capacity,
+        List<(Commodity Commodity, decimal Quantity)> Matches
+    );
 
     private static ReservationCommodityItem CreateReservationItem(
         TradeLineItem tradeLineItem,

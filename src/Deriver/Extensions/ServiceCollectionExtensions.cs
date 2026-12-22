@@ -105,7 +105,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<UnknownChedTypeDecisionRule>();
 
         services.AddSingleton<TracesTerminalStatusDecisionRule>();
-        services.AddSingleton<TracesCvedpIuuCheckRule>();
+        services.AddSingleton<FisIuuCheckRule>();
         services.AddSingleton<TracesCvedpDecisionRule>();
         services.AddSingleton<TracesCedDecisionRule>();
         services.AddSingleton<TracesChedppDecisionRule>();
@@ -113,6 +113,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<TracesReservationDecisionRule>();
         services.AddSingleton<TracesCommodityQuantityCheckDecisionRule>();
         services.AddSingleton<TracesCommodityCodeDecisionRule>();
+        services.AddSingleton<TracesWrongChedTypeDecisionRule>();
 
         // Order of interceptors is important here
         services.AddTraceContextInterceptor();

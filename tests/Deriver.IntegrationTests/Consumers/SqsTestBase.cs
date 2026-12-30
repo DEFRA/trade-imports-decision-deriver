@@ -8,6 +8,7 @@ using Xunit.Abstractions;
 
 namespace Defra.TradeImportsDecisionDeriver.Deriver.IntegrationTests.Consumers;
 
+[Trait("Category", "IntegrationTest")]
 public class SqsTestBase(ITestOutputHelper output)
 {
     protected const string QueueUrl =

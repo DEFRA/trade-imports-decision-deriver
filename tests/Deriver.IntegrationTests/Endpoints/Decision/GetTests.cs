@@ -10,6 +10,7 @@ using WireMock.Client.Extensions;
 
 namespace Defra.TradeImportsDecisionDeriver.Deriver.IntegrationTests.Endpoints.Decision;
 
+[Trait("Category", "IntegrationTest")]
 [Collection("UsesWireMockClient")]
 public class GetTests
 {

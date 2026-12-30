@@ -6,6 +6,7 @@ using WireMock.Client.Extensions;
 
 namespace Defra.TradeImportsDecisionDeriver.Deriver.IntegrationTests.Health;
 
+[Trait("Category", "IntegrationTest")]
 [Collection("UsesWireMockClient")]
 public class HealthTests(WireMockClient wireMockClient)
 {

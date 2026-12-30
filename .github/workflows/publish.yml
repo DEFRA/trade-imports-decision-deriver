@@ -18,25 +18,28 @@ env:
 jobs:
   build:
     name: CDP-build-workflow
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
-      - name: Setup dotnet
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 #v6.1.0
-        with:
-          dotnet-version: |
-            10.0
-      - name: Update NuGet.config
-        run: |
-          dotnet nuget remove source defra
-          dotnet nuget add source --username USERNAME --password ${{ secrets.GITHUB_TOKEN }} --store-password-in-clear-text --name defra "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json" --configfile NuGet.config
-      - name: Build and Publish
-        uses: DEFRA/cdp-build-action/build@main
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+    permissions:
+      id-token: write
+      contents: write
+      pull-requests: write
+      packages: write
+    uses: DEFRA/trade-imports-common/.github/workflows/trade-imports-publish.yml@cdms-1858-common-workflows #Update to main once Common PR merged
+    with:
+      publish-openapi-spec: true
+      run-unit-tests: false
+      run-integration-tests: false
+    secrets: inherit
   sonarcloud-scan:
     name: CDP SonarCloud Scan
-    uses: ./.github/workflows/sonarcloud.yml
+    permissions:
+      pull-requests: write
+      id-token: write
+      packages: read
+      contents: read
+    uses: DEFRA/trade-imports-common/.github/workflows/trade-imports-sonarcloud.yml@cdms-1858-common-workflows #Update to main once Common PR merged
+    with:
+      sonar-project-key: DEFRA_trade-imports-decision-deriver
+      test-projects: Deriver.Tests
+      use-defra-nuget: true
     needs: build
     secrets: inherit
